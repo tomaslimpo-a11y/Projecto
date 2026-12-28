@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Lugares reservados</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{color-scheme:light dark;--az:#0b57a4;--bg:#fff;--tx:#17222d;--ln:#b9c4ce}
+@media(prefers-color-scheme:dark){:root{--bg:#18212a;--tx:#eef2f5;--ln:#465564}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;font:16px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{padding:calc(8px + env(safe-area-inset-top)) 8px 8px;border-bottom:8px solid;border-image:repeating-linear-gradient(135deg,var(--az) 0 10px,#fff 10px 20px) 8}
+#pesq{display:flex;gap:6px}
+#map{flex:1}
+nav{display:flex;gap:6px;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+input,select,textarea,button{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--ln);border-radius:6px;padding:10px;min-width:0}
+#q{flex:1}
+.p{background:var(--az);border-color:var(--az);color:#fff;font-weight:600}
+nav .p{flex:1}
+dialog{width:min(94vw,440px);max-height:92%;background:var(--bg);color:var(--tx);border:2px solid var(--az);border-radius:10px}
+label{display:block;margin:10px 0}
+label>*{display:block;width:100%;margin-top:4px}
+img.f{width:100%;border-radius:6px}
+.b{display:flex;gap:6px;flex-wrap:wrap}
+.leaflet-popup-content{color:#17222d}
+</style>
+</head>
+<body>
+<header><form id="pesq"><input id="q" placeholder="Restaurante, teatro ou morada" aria-label="Destino"><button>Procurar</button></form></header>
+<div id="map"></div>
+<nav>
+<button class="p" id="add">Adicionar aqui</button>
+<button id="exp">Exportar</button>
+<button id="imp">Importar</button>
+<input type="file" id="fimp" accept=".json,application/json" hidden>
+</nav>
+<dialog id="dlg"><form id="f">
+<label>Fotografia<input type="file" id="foto" accept="image/*"></label>
+<img class="f" id="prev" alt="Fotografia do lugar" hidden>
+<div id="campos"></div>
+<label>Número de lugares<input name="numero" type="number" min="1" value="1" required></label>
+<label>Data da observação<input name="data" type="date" required></label>
+<label>Observações<textarea name="obs" rows="3"></textarea></label>
+<div class="b"><button class="p">Guardar lugar</button><button type="button" id="canc">Cancelar</button></div>
+</form></dialog>
+<script>
+const CAMPOS={
+zebra:['Zona zebrada (vista com o carro estacionado)','Não tem','Lado do condutor','Lado do passageiro','Ambos os lados','Atrás'],
+disposicao:['Disposição','Paralelo','Perpendicular','Em espinha'],
+tipo:['Tipo','Não sei','Uso geral','Privativo (com matrícula)'],
+passeio:['Passeio','Não sei','Rebaixado','Não rebaixado'],
+inclinacao:['Inclinação','Não sei','Nenhuma','Ligeira','Acentuada']};
+const $=id=>document.getElementById(id), f=$('f');
+for(const [nome,[titulo,...ops]] of Object.entries(CAMPOS)){
+  const l=document.createElement('label'), s=document.createElement('select');
+  s.name=nome; s.required=true;
+  if(nome==='zebra'||nome==='disposicao') s.add(new Option('Escolher',''));
+  ops.forEach(o=>s.add(new Option(o)));
+  l.append(titulo,s); $('campos').append(l);
+}
+const map=L.map('map').setView([38.6857,-9.3345],15);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const camada=L.layerGroup().addTo(map);
+let db, atual, foto='', novo, destino;
+
+const req=indexedDB.open('lugares',1);
+req.onupgradeneeded=()=>req.result.createObjectStore('l',{keyPath:'id'});
+req.onsuccess=()=>{db=req.result;desenhar()};
+req.onerror=()=>alert('Não foi possível abrir o armazenamento. Sai da navegação privada e volta a abrir.');
+navigator.storage?.persist?.();
+
+const todos=()=>new Promise((ok,no)=>{const r=db.transaction('l').objectStore('l').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const escrever=fn=>new Promise((ok,no)=>{const t=db.transaction('l','readwrite');fn(t.objectStore('l'));t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error)});
+
+function el(tag,texto){const e=document.createElement(tag);if(texto)e.textContent=texto;return e}
+function botao(texto,fn){const b=el('button',texto);b.type='button';b.onclick=fn;return b}
+
+async function desenhar(){
+  camada.clearLayers();
+  for(const r of await todos()){
+    const c=el('div');
+    if(String(r.foto).startsWith('data:image/')){const i=el('img');i.src=r.foto;i.className='f';i.alt='Fotografia do lugar';c.append(i)}
+    for(const [k,[titulo]] of Object.entries(CAMPOS)) c.append(el('div',titulo.split(' (')[0]+': '+r[k]));
+    c.append(el('div','Lugares: '+r.numero),el('div','Observado em '+r.data),el('div',r.obs));
+    if(destino) c.append(el('div','Em linha reta ao destino: '+Math.round(map.distance(destino.getLatLng(),[r.lat,r.lng]))+' m'));
+    const b=el('div');b.className='b';
+    b.append(botao('Navegar',()=>window.open(`https://www.google.com/maps/dir/?api=1&destination=${+r.lat},${+r.lng}`)),
+      botao('Editar',()=>abrir(r)),
+      botao('Apagar',async()=>{if(confirm('Apagar este lugar?')){await escrever(s=>s.delete(r.id));desenhar()}}));
+    c.append(b);
+    L.circleMarker([r.lat,r.lng],{radius:10,color:'#fff',weight:2,fillColor:'#0b57a4',fillOpacity:1}).bindPopup(c,{maxHeight:320,minWidth:220}).addTo(camada);
+  }
+}
+
+function abrir(r){
+  atual=r;foto=r.foto||'';f.reset();
+  for(const e of f.elements) if(e.name&&r[e.name]!==undefined) e.value=r[e.name];
+  if(!r.data) f.elements.data.value=new Date().toLocaleDateString('sv');
+  $('prev').hidden=!foto;if(foto)$('prev').src=foto;
+  map.closePopup();$('dlg').showModal();
+}
+
+function marcar(ll){
+  if(novo) novo.remove();
+  novo=L.marker(ll,{draggable:true}).addTo(map);
+  map.setView(ll,19);
+  const c=el('div','Arrasta o marcador para o sítio exato. '),b=el('div');b.className='b';
+  b.append(botao('Confirmar',()=>{const p=novo.getLatLng();abrir({lat:p.lat,lng:p.lng})}),botao('Cancelar',()=>novo.remove()));
+  c.append(b);
+  const abre=()=>novo.openPopup();
+  novo.bindPopup(c,{autoClose:false,closeOnClick:false}).on('dragend',abre);abre();
+}
+$('add').onclick=()=>{
+  const falha=()=>{alert('Sem localização GPS. Arrasta o marcador a partir do centro do mapa.');marcar(map.getCenter())};
+  if(!navigator.geolocation) return falha();
+  navigator.geolocation.getCurrentPosition(p=>marcar(L.latLng(p.coords.latitude,p.coords.longitude)),falha,{enableHighAccuracy:true,timeout:10000});
+};
+
+$('foto').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try{
+    const img=await createImageBitmap(file), k=Math.min(1,1200/Math.max(img.width,img.height));
+    const c=document.createElement('canvas');c.width=img.width*k;c.height=img.height*k;
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    foto=c.toDataURL('image/jpeg',0.75);$('prev').src=foto;$('prev').hidden=false;
+  }catch{alert('Não foi possível ler a fotografia. Tenta outra em formato JPEG.')}
+};
+f.onsubmit=async e=>{
+  e.preventDefault();
+  const r={...atual,...Object.fromEntries(new FormData(f)),foto,id:atual.id||Date.now().toString(36)+Math.random().toString(36).slice(2)};
+  try{await escrever(s=>s.put(r))}catch{return alert('Não foi possível guardar. Verifica o espaço livre no telemóvel.')}
+  $('dlg').close();if(novo)novo.remove();desenhar();
+};
+$('canc').onclick=()=>{$('dlg').close();if(novo)novo.remove()};
+
+$('pesq').onsubmit=async e=>{
+  e.preventDefault();const q=$('q').value.trim();if(!q)return;
+  try{
+    const res=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=pt&q='+encodeURIComponent(q));
+    const [x]=await res.json();
+    if(!x) return alert('Destino não encontrado. Junta a localidade ou escreve a morada.');
+    if(destino) destino.remove();
+    destino=L.marker([+x.lat,+x.lon]).bindPopup(el('div',x.display_name)).addTo(map);
+    map.setView(destino.getLatLng(),17);desenhar();
+  }catch{alert('A pesquisa falhou. Verifica a ligação à Internet.')}
+};
+
+$('exp').onclick=async()=>{
+  const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(await todos())],{type:'application/json'}));
+  a.download='lugares-'+new Date().toLocaleDateString('sv')+'.json';a.click();
+};
+$('imp').onclick=()=>$('fimp').click();
+$('fimp').onchange=async e=>{
+  try{
+    const lista=JSON.parse(await e.target.files[0].text()).filter(r=>r.id&&isFinite(r.lat)&&isFinite(r.lng));
+    await escrever(s=>lista.forEach(r=>s.put(r)));desenhar();alert(lista.length+' lugares importados.');
+  }catch{alert('Este ficheiro não é uma cópia válida.')}
+  e.target.value='';
+};
+</script>
+</body>
+</html>
